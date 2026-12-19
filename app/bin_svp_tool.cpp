@@ -1,6 +1,8 @@
 #include <iostream>
 #include <fstream>
 #include <string>
+#include <cmath>
+#include <cstdlib>
 #include <omp.h>
 
 #include <sys/time.h>
@@ -53,6 +55,15 @@ int show_help(int argc, char **argv) {
 
 }
 
+static bool parse_nonneg_double(const char *s, double &out) {
+    if (!s || *s == '\0' || *s == '-') return false;
+    char *end = nullptr;
+    double val = strtod(s, &end);
+    if (end == s || *end != '\0' || !std::isfinite(val) || val < 0.0) return false;
+    out = val;
+    return true;
+}
+
 int main(int argc, char** argv) {
     long help = 0;
     long down_sieve = 1;
@@ -70,6 +81,8 @@ int main(int argc, char** argv) {
     long seed = time(NULL);
     double lsh_qr = 0.0;
     double lsh_er = 0.0;
+    bool lsh_qr_set = false;
+    bool lsh_er_set = false;
     int amx = 0;
 
     for (long i = 1; i < argc; i++) {
@@ -87,8 +100,14 @@ int main(int argc, char** argv) {
             if (i < argc - 1) log_level = atol(argv[++i]);
         } else if (!strcasecmp(argv[i], "-lsh") || !strcasecmp(argv[i], "--lsh")) {
             lsh = 1;
-            if (i < argc - 1) lsh_qr = atof(argv[i+1]);
-            if (i < argc - 2) lsh_er = atof(argv[i+2]);
+            if (i < argc - 1 && parse_nonneg_double(argv[i+1], lsh_qr)) {
+                lsh_qr_set = true;
+                i++;
+                if (i < argc - 1 && parse_nonneg_double(argv[i+1], lsh_er)) {
+                    lsh_er_set = true;
+                    i++;
+                }
+            }
         } else if (!strcasecmp(argv[i], "-f") || !strcasecmp(argv[i], "--final")) {
             fin = 1;
         } else if (!strcasecmp(argv[i], "-msd") || !strcasecmp(argv[i], "--msd")) {
@@ -115,8 +134,16 @@ int main(int argc, char** argv) {
         #endif
     }
     if (msd == 0) help = 1;
-    if (lsh && lsh_qr == 0.0 && !fin) lsh_qr = amx ? 0.1 : 0.2;
-    if (lsh && lsh_er == 0.0 && !fin) lsh_er = amx ? 0.1 : 0.2;
+    if (lsh) {
+        const double default_qr = amx ? 0.1 : 0.2;
+        if (!lsh_qr_set && !lsh_er_set) {
+            lsh_qr = default_qr;
+            lsh_er = default_qr;
+        } else if (!fin) {
+            if (lsh_qr == 0.0) lsh_qr = default_qr;
+            if (lsh_er == 0.0) lsh_er = default_qr;
+        }
+    }
     if (help) { show_help(argc, argv); return 0; }
     
     srand(seed);
