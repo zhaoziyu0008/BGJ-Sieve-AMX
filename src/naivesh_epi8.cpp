@@ -77,7 +77,7 @@ inline void Pool_epi8_t<nb>::_vshdot_check8x8(uint64_t *cmpp, uint64_t *cmpn, ui
         static const __m512i pf512_4 = _mm512_set_epi64(0x0f, 0x0e, 0x07, 0x06, 0x0d, 0x0c, 0x05, 0x04);
         static const __m512i pf512_5 = _mm512_set_epi64(0x0b, 0x0a, 0x09, 0x08, 0x03, 0x02, 0x01, 0x00);
         static const __m512i pf512_6 = _mm512_set_epi64(0x0f, 0x0e, 0x0d, 0x0c, 0x07, 0x06, 0x05, 0x04);
-        #ifdef __AVX512_VNNI__
+        #ifdef __AVX512VPOPCNTDQ__
         __m512i acc[8];
         for (long i = 0; i < 8; i+= 2) {
             __m512i u10 = _mm512_load_si512((__m512i *)(u1 + i * shsize));
@@ -139,7 +139,7 @@ inline void Pool_epi8_t<nb>::_vshdot_check8x8(uint64_t *cmpp, uint64_t *cmpn, ui
         #endif
     }
     do {
-        __attribute__ ((aligned (32))) int16_t dst[64];
+        __attribute__ ((aligned (32))) int16_t dst[64] = {};
         for (long i = 0; i < 8; i++) {
             for (long l = 0; l < shsize; l += 8) {
                 dst[i * 8 + 0] += _mm_popcnt_u64(*(uint64_t *)(u1 + i * shsize + l) ^ *(uint64_t *)(u2 + 0 * shsize + l));
@@ -176,7 +176,7 @@ inline void Pool_epi8_t<nb>::_vshdot_check8xn(uint64_t *cmpp, uint64_t *cmpn, ui
         static const __m512i pf512_4 = _mm512_set_epi64(0x0f, 0x0e, 0x07, 0x06, 0x0d, 0x0c, 0x05, 0x04);
         static const __m512i pf512_5 = _mm512_set_epi64(0x0b, 0x0a, 0x09, 0x08, 0x03, 0x02, 0x01, 0x00);
         static const __m512i pf512_6 = _mm512_set_epi64(0x0f, 0x0e, 0x0d, 0x0c, 0x07, 0x06, 0x05, 0x04);
-        #ifdef __AVX512_VNNI__
+        #ifdef __AVX512VPOPCNTDQ__
         __m512i acc[8] = {};
         for (long i = 0; i < n; i++) {
             __m512i u10 = _mm512_load_si512((__m512i *)(u1 + i * shsize));
@@ -224,7 +224,7 @@ inline void Pool_epi8_t<nb>::_vshdot_check8xn(uint64_t *cmpp, uint64_t *cmpn, ui
         #endif
     }
     do {
-        __attribute__ ((aligned (32))) int16_t dst[64];
+        __attribute__ ((aligned (32))) int16_t dst[64] = {};
         for (long i = 0; i < n; i++) {
             for (long l = 0; l < shsize; l += 8) {
                 dst[i * 8 + 0] += _mm_popcnt_u64(*(uint64_t *)(u1 + i * shsize + l) ^ *(uint64_t *)(u2 + 0 * shsize + l));
@@ -255,7 +255,7 @@ template <uint32_t nb>
 template <uint32_t shsize>
 inline int32_t Pool_epi8_t<nb>::_vshdot(uint8_t *u1, uint8_t *u2) {
     if (shsize == 64) {
-        #ifdef __AVX512_VNNI__
+        #ifdef __AVX512VPOPCNTDQ__
         __m512i acc512 = _mm512_popcnt_epi64(_mm512_xor_si512(_mm512_load_si512((__m512i *)u1), _mm512_load_si512((__m512i *)u2)));
         __m256i acc256 = _mm256_add_epi64(_mm512_castsi512_si256(acc512), _mm512_extracti32x8_epi32(acc512, 1));
         #else
