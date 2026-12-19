@@ -549,10 +549,10 @@ int Pool_epi8_t<nb>::bgj3_Sieve_amx(long log_level, long max_epoch, double goal_
             int bucket2_nrem[BGJ3_AMX_BUCKET1_BATCHSIZE];
             pthread_spinlock_t bucket_list_lock;
             pthread_spin_init(&bucket_list_lock, PTHREAD_PROCESS_SHARED);
-            int too_many_sol = 0;
+            std::atomic<int> too_many_sol{0};
             
             for (long ind_b0 = 0; ind_b0 < BGJ3_AMX_BUCKET0_BATCHSIZE; ind_b0++) {
-                if (too_many_sol) break;
+                if (too_many_sol.load(std::memory_order_relaxed)) break;
                 for (long i = 0; i < BGJ3_AMX_BUCKET1_BATCHSIZE; i++) bucket2_nrem[i] = -1;
                 rbucket1_nrem = 0;
                 TIMER_START;
@@ -582,7 +582,12 @@ int Pool_epi8_t<nb>::bgj3_Sieve_amx(long log_level, long max_epoch, double goal_
                     const long begin_ind = (thread * BGJ3_AMX_BUCKET1_BATCHSIZE) / num_threads;
                     const long end_ind = ((thread + 1) * BGJ3_AMX_BUCKET1_BATCHSIZE) / num_threads;
                     for (long ind = begin_ind; ind < end_ind; ind++) {
-                        if (bucket1[ind]->num_pvec + bucket1[ind]->num_nvec == 0) continue;
+                        if (too_many_sol.load(std::memory_order_relaxed) || bucket1[ind]->num_pvec + bucket1[ind]->num_nvec == 0) {
+                            pthread_spin_lock(&bucket_list_lock);
+                            bucket2_nrem[ind] = 0;
+                            pthread_spin_unlock(&bucket_list_lock);
+                            continue;
+                        }
 
                         TIMER_START;
                         _sub_bucketing_amx<BGJ3_AMX_BUCKET2_BATCHSIZE, BGJ3_AMX_USE_FARAWAY_CENTER, 0>(
@@ -607,7 +612,9 @@ int Pool_epi8_t<nb>::bgj3_Sieve_amx(long log_level, long max_epoch, double goal_
                         for (long i = 0; i < BGJ3_AMX_BUCKET2_BATCHSIZE; i++) {
                             if (bucket2[ind * BGJ3_AMX_BUCKET2_BATCHSIZE + i]->num_pvec + bucket2[ind * BGJ3_AMX_BUCKET2_BATCHSIZE + i]->num_nvec) nb2++;
                         }
+                        pthread_spin_lock(&bucket_list_lock);
                         bucket2_nrem[ind] = nb2;
+                        pthread_spin_unlock(&bucket_list_lock);
                     }
 
                     for (;;) {
@@ -616,6 +623,10 @@ int Pool_epi8_t<nb>::bgj3_Sieve_amx(long log_level, long max_epoch, double goal_
                         int idx = -1;
                         int finished = 1;
                         pthread_spin_lock(&bucket_list_lock);
+                        if (too_many_sol.load(std::memory_order_relaxed)) {
+                            pthread_spin_unlock(&bucket_list_lock);
+                            break;
+                        }
                         if (rbucket0_nrem) {
                             bkt = rbucket0[rbucket0_nrem - 1];
                             rbucket0[rbucket0_nrem - 1] = NULL;
@@ -663,9 +674,11 @@ int Pool_epi8_t<nb>::bgj3_Sieve_amx(long log_level, long max_epoch, double goal_
                         TIMER_START;
                         _search_amx(bkt, sol_list[thread], goal_norm, &local_profile);
                         TIMER_END;
+                        #if BOOST_AMX_SIEVE
                         if (sol_list[thread]->num_a + sol_list[thread]->num_s > sol_list[thread]->num_a_insert + sol_list[thread]->num_s_insert + 1048576) {
                             booster->filter_sol_list(sol_list[thread], goal_score);
                         }
+                        #endif
                         pthread_spin_lock(&local_profile.profile_lock);
                         if (type == 2) {
                             local_profile.search2_time += CURRENT_TIME;
@@ -702,11 +715,11 @@ int Pool_epi8_t<nb>::bgj3_Sieve_amx(long log_level, long max_epoch, double goal_
                         #endif
                         if (already_found > num_empty + sorted_index - goal_index) {
                             pthread_spin_lock(&local_profile.profile_lock);
-                            if (too_many_sol) {
+                            if (too_many_sol.load(std::memory_order_relaxed)) {
                                 pthread_spin_unlock(&local_profile.profile_lock);
                                 break;
                             }
-                            too_many_sol = 1;
+                            too_many_sol.store(1, std::memory_order_relaxed);
                             long b0_not_used = BGJ3_AMX_BUCKET0_BATCHSIZE - 1 - ind_b0;
                             long b1_not_used = 0;
                             long b2_not_used = rbucket1_nrem + rbucket0_nrem;
@@ -722,6 +735,25 @@ int Pool_epi8_t<nb>::bgj3_Sieve_amx(long log_level, long max_epoch, double goal_
                             break;
                         }
                         
+                    }
+                    #if BOOST_AMX_SIEVE
+                    booster->filter_sol_list(sol_list[thread], goal_score);
+                    #endif
+                }
+
+                if (!too_many_sol.load(std::memory_order_relaxed)) {
+                    long already_found = 0;
+                    #if BOOST_AMX_SIEVE
+                    for (long i = 0; i < num_threads; i++) {
+                        already_found += sol_list[i]->num_a_insert + sol_list[i]->num_s_insert;
+                    }
+                    #else
+                    already_found = local_profile.succ_add2;
+                    #endif
+                    if (already_found > num_empty + sorted_index - goal_index) {
+                        too_many_sol.store(1, std::memory_order_relaxed);
+                        long b0_not_used = BGJ3_AMX_BUCKET0_BATCHSIZE - 1 - ind_b0;
+                        local_profile.report_bucket_not_used(3, b0_not_used, 0, rbucket0_nrem);
                     }
                 }
 
