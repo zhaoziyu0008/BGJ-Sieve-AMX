@@ -248,7 +248,7 @@ struct lsh_mblock_provider_t {
     float *_fvec_list[LSH_MBLOCK_BATCH] = {};
     uint8_t *_sh_list[LSH_MBLOCK_BATCH] = {};
     long num_poped = 0;
-    long num_total_buckets;
+    long num_total_buckets = 0;
     double exp_bucket_size;
     long max_bucket_size;
     float bucket_radius2;
@@ -312,19 +312,25 @@ struct lsh_mblock_provider_t {
             const double dp_cost = 0.875 / 1073741824.0;                // CHANGE_WITH_ARCH
 
             exp_bucket_size = lsh_C(dh_dim, bucket_radius_alpha) * (p->num_vec+0.0) * 2.0;
-            const double one_search_buckets = pow((p->num_vec / exp_bucket_size), 2.0) * 
-                                            lsh_W(dh_dim, 1.0, target_ratio) / lsh_W(dh_dim, bucket_radius_alpha, target_ratio);
+            const double w_full = lsh_W(dh_dim, 1.0, target_ratio);
+            const double w_bkt = lsh_W(dh_dim, bucket_radius_alpha, target_ratio);
+            const double one_search_buckets = (w_full > 0.0 && w_bkt > 0.0)
+                ? pow((p->num_vec / exp_bucket_size), 2.0) * (w_full / w_bkt)
+                : 0.0;
             double speed = 0.0;
 
             double best_over_search = 0.0;
-            for (double _over_search = 0.1; _over_search < 3.0; _over_search *= 1.01) {
-                double _pass_prob = 1.0 - pow(2.718281828, -_over_search);
-                double exp_bucketing_time = _over_search * one_search_buckets * p->num_vec * bucketing_cost;
-                double exp_dp_time = _over_search * one_search_buckets * exp_bucket_size * (exp_bucket_size - 1.0) * 0.5 * dp_cost;
-                if (_pass_prob / (base_time + exp_bucketing_time + exp_dp_time * 1.2) > speed) {
-                    speed = _pass_prob / (base_time + exp_bucketing_time + exp_dp_time * 1.2);
-                    num_total_buckets = _over_search * one_search_buckets;
-                    best_over_search = _over_search;
+            num_total_buckets = 0;
+            if (one_search_buckets > 0.0 && std::isfinite(one_search_buckets)) {
+                for (double _over_search = 0.1; _over_search < 3.0; _over_search *= 1.01) {
+                    double _pass_prob = 1.0 - pow(2.718281828, -_over_search);
+                    double exp_bucketing_time = _over_search * one_search_buckets * p->num_vec * bucketing_cost;
+                    double exp_dp_time = _over_search * one_search_buckets * exp_bucket_size * (exp_bucket_size - 1.0) * 0.5 * dp_cost;
+                    if (_pass_prob / (base_time + exp_bucketing_time + exp_dp_time * 1.2) > speed) {
+                        speed = _pass_prob / (base_time + exp_bucketing_time + exp_dp_time * 1.2);
+                        num_total_buckets = (long) (_over_search * one_search_buckets);
+                        best_over_search = _over_search;
+                    }
                 }
             }
             if (profile_data->log_level >= 2) {
@@ -335,13 +341,14 @@ struct lsh_mblock_provider_t {
                             best_over_search, _pass_prob, exp_bucketing_time, exp_dp_time);
             }
             double expect_one_bucket_time = p->num_vec * bucketing_cost + exp_bucket_size * exp_bucket_size * 0.5 * dp_cost * 1.6;
-            long max_num_total_buckets = qratio * base_time / expect_one_bucket_time;
+            long max_num_total_buckets = (qratio > 0.0) ? (long) (qratio * base_time / expect_one_bucket_time) : 0;
+            if (num_total_buckets == 0 && qratio > 0.0) num_total_buckets = max_num_total_buckets;
+            if (qratio > 0.0 && num_total_buckets > max_num_total_buckets) num_total_buckets = max_num_total_buckets;
+            if (num_total_buckets < 0) num_total_buckets = 0;
             if (profile_data->log_level >= 1) {
                 printf("exp_bucket_size = %ld, num_buckets = %ld, boost = %.3f\n", (long) exp_bucket_size, _CEIL8(num_total_buckets), 
-                        lsh_W(dh_dim, bucket_radius_alpha, target_ratio) / lsh_W(dh_dim, 1.0, target_ratio));
+                        (w_full > 0.0 && w_bkt > 0.0) ? (w_bkt / w_full) : 0.0);
             }
-
-            if (qratio != 0.0 && num_total_buckets > max_num_total_buckets) num_total_buckets = max_num_total_buckets; 
             num_total_buckets = _CEIL8(num_total_buckets);
         } while (0);
 
@@ -349,7 +356,8 @@ struct lsh_mblock_provider_t {
         do {
             const long FD8 = _CEIL8(p->index_r - target_index);
             profile_data->total_mblock = num_total_buckets;
-            for (long i = 0; i < LSH_MBLOCK_BATCH; i++) {
+            const long num_buf = (num_total_buckets < LSH_MBLOCK_BATCH) ? num_total_buckets : LSH_MBLOCK_BATCH;
+            for (long i = 0; i < num_buf; i++) {
                 _fvec_list[i] = (float *) NEW_VEC(max_bucket_size * FD8, sizeof(float));
                 _sh_list[i] = (uint8_t *) NEW_VEC(shsize * _CEIL8(max_bucket_size), sizeof(uint8_t));
             }
@@ -484,7 +492,7 @@ struct lsh_mblock_provider_t {
         for (long i = 0; i < LSH_MBLOCK_BATCH; i++) {
             mb[i].fvec = NULL;
             mb[i].sh = NULL;
-            mb->Mbound = 0;
+            mb[i].Mbound = 0;
         }
         const long num_pop = ((num_total_buckets - num_poped) > batch_size) ? 
                                 batch_size : (num_total_buckets - num_poped);
@@ -532,7 +540,7 @@ struct lsh_mblock_provider_t {
                     for (long i = 0; i < num_pop; i++) {
                         num_pass += local_Mbound[i];
                     }
-                    bucket_radius2 *= pow(exp_pass / num_pass, 2.0 / dh_dim);
+                    if (num_pass > 0) bucket_radius2 *= pow(exp_pass / num_pass, 2.0 / dh_dim);
                 }
                 const __m512 fbound = _mm512_set1_ps(bucket_radius2);
                 p->compute_coeff_b8(ctmp, ind);
